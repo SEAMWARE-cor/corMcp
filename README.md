@@ -151,15 +151,16 @@ as skipped, with the broker's answer.
 ## Evaluation
 
 `eval/` measures how well a model answers with corMcp's tools - what the descriptions teach it ("this tool is
-for that"). Two sets of fixed data, each seeded in a tenant of its own, and questions in plain language, each
+for that"). Three sets of fixed data, each seeded in a tenant of its own, and questions in plain language, each
 asked in a fresh conversation:
 
 | Set | Tenant | Data | Questions |
 |---|---|---|---|
-| `fleet` | `mcpeval` | Madrid: 12 vehicles, 3 depots, 25 parking spots, 3 air-quality stations with a day of NO2 history, a subscription | 32 |
+| `fleet` | `mcpeval` | Madrid: 12 vehicles, 3 depots, 25 parking spots, 3 air-quality stations with a day of NO2 history, a subscription | 38 |
 | `building` | `mcpbuilding` | Berlin: 2 office buildings, 16 rooms, 4 HVAC units, 2 energy meters with a day of history | 21 |
+| `diagnosis` | `mcpdiag` | 3 temperature sensors and six subscriptions that never notify, each for its own reason; questions on the broker itself (health, indexes, the docs) - scored on the whole answer, not an ANSWER line; needs coraine's admin API | 11 |
 
-No example in corMcp's descriptions comes from either set (they use shops: `Store`, `stock`, the Eiffel
+No example in corMcp's descriptions comes from any set (they use shops: `Store`, `stock`, the Eiffel
 Tower), so what a model gets right, the descriptions taught it.
 
 ```
