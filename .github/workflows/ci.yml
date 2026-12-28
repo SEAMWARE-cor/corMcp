@@ -1,0 +1,92 @@
+#
+# CI - corMcp built and its unit tests run: x86-64 and ARM (gcc), debug and release, under the sanitizers and valgrind,
+# with the coverage in the run's summary; and on macOS (clang). The libraries it links are main's. `make test` is not run
+# here: it wants a broker.
+#
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LIBS: corBase corLog corAlloc corArgs corTree corJson corHttp corRest      # in the order they are built
+
+defaults:
+  run:
+    shell: bash
+    working-directory: corMcp
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-24.04, ubuntu-24.04-arm ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: corMcp
+
+      - name: Packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq valgrind libssl-dev zlib1g-dev libmicrohttpd-dev
+
+      - name: The libraries it links
+        run: |
+          for lib in $LIBS; do git clone -q --depth 1 https://github.com/SEAMWARE-cor/$lib ../$lib; done
+          for lib in $LIBS; do make -j4 -C ../$lib all; done
+
+      - name: Build
+        run: make -j4
+
+      - name: Unit tests - release
+        run: make -j4 unit-test
+
+      - name: Unit tests - debug
+        run: make -j4 BUILD=debug unit-test
+
+      - name: Unit tests - address and undefined-behaviour sanitizers
+        run: make -j4 test-san
+
+      - name: Unit tests - valgrind
+        run: make -j4 test-valgrind
+
+      - name: Coverage
+        run: |
+          make -s -j4 coverage > coverage.txt
+          { echo '```'; grep '%' coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          tail -1 coverage.txt
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: corMcp
+
+      - name: Packages
+        run: brew install -q openssl@3
+
+      - name: The libraries it links
+        run: |
+          SSL=$(brew --prefix openssl@3)
+          for lib in $LIBS; do
+            git clone -q --depth 1 https://github.com/SEAMWARE-cor/$lib ../$lib
+          done
+          for lib in $LIBS; do
+            make -j3 -C ../$lib BUILD=release COR_HTTP_SERVER=builtin EXTRA_CFLAGS="-I$SSL/include -Wno-nonportable-include-path" lib$lib.a
+          done
+
+      - name: Build
+        run: make -j3
+
+      - name: Unit tests
+        run: make -j3 unit-test

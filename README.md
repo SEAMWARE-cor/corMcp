@@ -141,12 +141,24 @@ client's revision when corMcp speaks it, else the newest. Methods: `initialize`,
 ## Tests
 
 ```
+make unit-test             # the unit tests: no broker needed (T=<text>: only those with the text in <file>.<test>)
+make test-san              # the same under the address and undefined-behaviour sanitizers
+make test-valgrind         # under valgrind: an error or a leak fails the test it is in
+make coverage              # the lines of each source file, and how many of them the unit tests ran
+```
+
+The unit tests are in `test/*Test.c`, on corBase's runner (corBase's README, "Unit tests"): every tool, called with a
+JSON-RPC message, against a scripted HTTP server in the test (`test/peer.h`: 127.0.0.1, a port the system gives) - what
+the tool asks for, and what it makes of each answer - and `main()` with its options. CI runs them for every pull
+request, on x86-64, ARM and macOS.
+
+```
 BROKER_URL=http://localhost:1026 make test
 ```
 
-The tests make entities of their own (a type with a per-run suffix), check every tool and the protocol
-errors, and delete the entities. A check the broker cannot pass (a broker with no temporal API) is reported
-as skipped, with the broker's answer.
+`make test` is against a real broker: its checks make entities of their own (a type with a per-run suffix), call
+every tool, try the protocol errors, and delete the entities. A check the broker cannot pass (a broker with no
+temporal API) is reported as skipped, with the broker's answer.
 
 ## Evaluation
 
