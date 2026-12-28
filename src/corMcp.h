@@ -97,6 +97,13 @@ extern void  strAdd(McpStr* sP, const char* s);
 extern void  strAddN(McpStr* sP, const char* s, int n);
 extern void  strAddUrlEncoded(McpStr* sP, const char* s, const char* keep);
 
+//
+// utf8Len - how many bytes of 's' to keep when there is room for 'max': as many as fit, no UTF-8 character cut in two
+// utf8Printf - snprintf into 'buf' (an array), a text too long for it cut so
+//
+extern int   utf8Len(const char* s, int max);
+#define utf8Printf(buf, ...)  do { if (snprintf(buf, sizeof(buf), __VA_ARGS__) >= (int) sizeof(buf)) buf[utf8Len(buf, sizeof(buf) - 1)] = 0; } while (0)
+
 
 
 // -----------------------------------------------------------------------------

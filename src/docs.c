@@ -15,7 +15,7 @@
 #include <dirent.h>                              // opendir, readdir
 #include <stdio.h>                               // snprintf, fopen
 #include <stdlib.h>                              // malloc, free, qsort
-#include <string.h>                              // strlen, strstr, strncmp
+#include <string.h>                              // strlen, memmem, strncmp
 #include <sys/stat.h>                            // stat
 
 #include "corAlloc/corAlloc.h"                   // corAlloc
@@ -111,6 +111,8 @@ static void sectionsOf(int fx)
   bool     fenced  = false;
   int      first   = nSections;
   int      stack[7] = { -1, -1, -1, -1, -1, -1, -1 };
+  bool     blank    = true;                      // nothing but white space so far
+  int      preamble = -1;                        // the section of the text before the first heading
 
   for (int off = 0; off < dP->len; )
   {
@@ -127,6 +129,16 @@ static void sectionsOf(int fx)
         ++level;
       if ((level <= 6) && (level < llen) && (line[level] == ' ') && (nSections < SECTIONS_MAX))
       {
+        if ((nSections == first) && (blank == false) && (nSections < SECTIONS_MAX - 1))
+        {
+          //
+          // The text before the first heading is a section of its own, with the file's name; it has no subsections
+          //
+          Section* preP = &sections[nSections];
+          preP->file = fx; preP->level = 1; preP->start = 0; preP->title = strdup(dP->name); preP->parent = -1;
+          preamble = nSections++;
+        }
+
         Section* sP = &sections[nSections];
         sP->file   = fx;
         sP->level  = level;
@@ -148,17 +160,16 @@ static void sectionsOf(int fx)
       }
     }
 
+    if (blank == true)
+      blank = ((int) strspn(line, " \t\r") >= llen);
     off += llen + 1;
   }
 
-  //
-  // The text before the first heading is a section of its own (the file's preamble), when there is any
-  //
   for (int ix = first; ix < nSections; ix++)
   {
     sections[ix].end    = (ix + 1 < nSections) ? sections[ix + 1].start : dP->len;
-    sections[ix].endAll = dP->len;
-    for (int jx = ix + 1; jx < nSections; jx++)
+    sections[ix].endAll = (ix == preamble) ? sections[ix].end : dP->len;
+    for (int jx = ix + 1; (jx < nSections) && (ix != preamble); jx++)
     {
       if (sections[jx].level <= sections[ix].level)
       {
@@ -233,7 +244,7 @@ static void dirLoad(const char* dir, const char* sub)
     }
 
     int nlen = strlen(eP->d_name);
-    if ((nlen < 4) || (strcmp(&eP->d_name[nlen - 3], ".md") != 0))
+    if (!S_ISREG(st.st_mode) || (nlen < 4) || (strcmp(&eP->d_name[nlen - 3], ".md") != 0))
       continue;
 
     char name[1024];
@@ -256,6 +267,9 @@ static void docsLoad(void)
     int         before = nFiles;
     struct stat st;
     int         dlen   = strlen(d);
+
+    while ((dlen > 1) && (d[dlen - 1] == '/'))   // doc/ -> doc
+      d[--dlen] = 0;
 
     if ((stat(d, &st) == 0) && S_ISREG(st.st_mode) && (dlen > 3) && (strcmp(&d[dlen - 3], ".md") == 0))
     {
@@ -342,8 +356,8 @@ static int countIn(const char* s, int from, int to, const char* term, int cap)
 
   while ((n < cap) && (p < end))
   {
-    const char* hit = strstr(p, term);
-    if ((hit == NULL) || (hit + tlen > end))
+    const char* hit = memmem(p, end - p, term, tlen);
+    if (hit == NULL)
       break;
     ++n;
     p = hit + tlen;
@@ -366,7 +380,7 @@ typedef struct Hit
 static int hitCompare(const void* a, const void* b)
 {
   double d = ((const Hit*) b)->score - ((const Hit*) a)->score;
-  return (d > 0) ? 1 : (d < 0) ? -1 : 0;
+  return (d > 0) ? 1 : (d < 0) ? -1 : ((const Hit*) a)->section - ((const Hit*) b)->section;     // as good: in the files' order
 }
 
 static bool stopWord(const char* w)
@@ -519,7 +533,7 @@ CorNode* searchDocs(CorAlloc* allocP, CorNode* argsP)
     if (bestStart >= 0)
     {
       if (bestLen > 300)
-        bestLen = 300;
+        bestLen = utf8Len(&dP->text[bestStart], 300);
       char* snip = corAlloc(allocP, bestLen + 4);
       memcpy(snip, &dP->text[bestStart], bestLen);
       snip[bestLen] = 0;
@@ -550,7 +564,7 @@ CorNode* readDoc(CorAlloc* allocP, CorNode* argsP)
   CorNode* fileP    = (argsP != NULL) ? corTreeLookup(argsP, "file")    : NULL;
   CorNode* sectionP = (argsP != NULL) ? corTreeLookup(argsP, "section") : NULL;
   CorNode* offsetP  = (argsP != NULL) ? corTreeLookup(argsP, "offset")  : NULL;
-  int      offset   = ((offsetP != NULL) && (offsetP->type == CorInt) && (offsetP->value.i > 0)) ? (int) offsetP->value.i : 0;
+  long long offset  = ((offsetP != NULL) && (offsetP->type == CorInt) && (offsetP->value.i > 0)) ? offsetP->value.i : 0;
 
   if (mcpSession.docs == NULL)
     return shapeError(allocP, "no documentation was given to corMcp (--docs)");
@@ -626,21 +640,21 @@ CorNode* readDoc(CorAlloc* allocP, CorNode* argsP)
     return shapeError(allocP, "no section '%s' in %s - read_doc { file } lists its headings", sectionP->value.s, files[fx].name);
 
   Section* sP    = &sections[sx];
-  int      from  = sP->start + offset;
   int      total = sP->endAll - sP->start;
+  int      from  = sP->start + (int) ((offset < total) ? offset : total);
 
-  if (from > sP->endAll)
-    from = sP->endAll;
+  while ((from < sP->endAll) && ((files[fx].text[from] & 0xC0) == 0x80))      // an offset inside a character
+    ++from;
 
   int len = sP->endAll - from;
   bool cut = false;
   if (len > READ_MAX)
   {
     len = READ_MAX;
-    while ((len > 0) && (files[fx].text[from + len] != '\n'))     // at a line's end
+    while ((len > 0) && (files[fx].text[from + len - 1] != '\n'))     // after a line's end
       --len;
     if (len == 0)
-      len = READ_MAX;
+      len = utf8Len(&files[fx].text[from], READ_MAX);
     cut = true;
   }
 
@@ -657,7 +671,7 @@ CorNode* readDoc(CorAlloc* allocP, CorNode* argsP)
   corTreeChildAdd(outP, textP);
   if (cut)
   {
-    corTreeChildAdd(outP, corTreeInteger(allocP, "nextOffset", offset + len + 1));
+    corTreeChildAdd(outP, corTreeInteger(allocP, "nextOffset", from - sP->start + len));
     corTreeChildAdd(outP, corTreeInteger(allocP, "characters", total));
   }
 

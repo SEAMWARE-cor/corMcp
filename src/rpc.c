@@ -111,7 +111,7 @@ static CorNode* initialize(CorAlloc* allocP, CorNode* paramsP)
   corTreeChildAdd(resultP, capsP);
   corTreeChildAdd(resultP, infoP);
   char instructions[2048];
-  snprintf(instructions, sizeof(instructions), "%s This session: the broker %s, %s%s%s.", toolsInstructions, mcpSession.broker,
+  utf8Printf(instructions, "%s This session: the broker %s, %s%s%s.", toolsInstructions, mcpSession.broker,
            (mcpSession.tenant != NULL) ? "the tenant '" : "the default tenant", (mcpSession.tenant != NULL) ? mcpSession.tenant : "",
            (mcpSession.tenant != NULL) ? "'" : "");
   corTreeChildAdd(resultP, corTreeString(allocP, "instructions", instructions));
@@ -147,7 +147,7 @@ static char* toolCall(CorAlloc* allocP, CorNode* idP, CorNode* paramsP)
   if (unknown)
   {
     char message[256];
-    snprintf(message, sizeof(message), "Unknown tool: %s", nameP->value.s);
+    utf8Printf(message, "Unknown tool: %s", nameP->value.s);
     fprintf(stderr, "corMcp: tool %s - unknown\n", nameP->value.s);
     return answer(allocP, idP, NULL, RPC_INVALID_PARAMS, message);
   }
@@ -181,9 +181,11 @@ char* rpcHandle(CorAlloc* allocP, char* line)
 
   if ((methodP == NULL) || (methodP->type != CorString))
   {
-    if (idP == NULL)
-      return answer(allocP, NULL, NULL, RPC_INVALID_REQUEST, "Invalid Request: no method");
-    return NULL;                                 // a response to a request of ours - there are none: ignored
+    if ((methodP == NULL) && ((corTreeLookup(msgP, "result") != NULL) || (corTreeLookup(msgP, "error") != NULL)))
+      return NULL;                               // a response to a request of ours - there are none: ignored
+    if ((idP != NULL) && (idP->type != CorString) && (idP->type != CorInt))
+      idP = NULL;
+    return answer(allocP, idP, NULL, RPC_INVALID_REQUEST, "Invalid Request: no method");
   }
 
   if (idP == NULL)                               // a notification: notifications/initialized, notifications/cancelled
@@ -204,6 +206,6 @@ char* rpcHandle(CorAlloc* allocP, char* line)
     return toolCall(allocP, idP, paramsP);
 
   char message[256];
-  snprintf(message, sizeof(message), "Method not found: %s", method);
+  utf8Printf(message, "Method not found: %s", method);
   return answer(allocP, idP, NULL, RPC_METHOD_NOT_FOUND, message);
 }

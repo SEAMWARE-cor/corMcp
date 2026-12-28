@@ -87,6 +87,31 @@ static const char* str(CorNode* objectP, const char* name)
 
 // -----------------------------------------------------------------------------
 //
+// attributesAdd - the 'properties' of a schema, or of a part of one, each with its description (300 bytes at most)
+//
+static void attributesAdd(CorAlloc* allocP, CorNode* attrsP, CorNode* schemaP)
+{
+  CorNode* propsP = corTreeLookup(schemaP, "properties");
+
+  if ((propsP == NULL) || (propsP->type != CorObject))
+    return;
+
+  for (CorNode* pP = propsP->value.head; pP != NULL; pP = pP->next)
+  {
+    if (corTreeLookup(attrsP, pP->name) != NULL)
+      continue;
+
+    const char* d = str(pP, "description");
+    char        cut[300];
+    utf8Printf(cut, "%s", (d != NULL) ? d : "");
+    corTreeChildAdd(attrsP, corTreeString(allocP, pP->name, cut));
+  }
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // smartDataModel -
 //
 CorNode* smartDataModel(CorAlloc* allocP, CorNode* argsP)
@@ -176,9 +201,9 @@ CorNode* smartDataModel(CorAlloc* allocP, CorNode* argsP)
   {
     const char* repo    = str(rP, "repoName");
     CorNode*    modelsP = corTreeLookup(rP, "dataModels");
-    if ((subject != NULL) && (subject[0] != 0) && ((repo == NULL) || (strcasecmp(repo, subject) != 0)))
+    if ((subject != NULL) && (subject[0] != 0) && (repo != NULL) && (strcasecmp(repo, subject) != 0))
       continue;
-    if ((modelsP == NULL) || (modelsP->type != CorArray))
+    if ((repo == NULL) || (modelsP == NULL) || (modelsP->type != CorArray))
       continue;
     for (CorNode* mP = modelsP->value.head; mP != NULL; mP = mP->next)
     {
@@ -217,27 +242,12 @@ CorNode* smartDataModel(CorAlloc* allocP, CorNode* argsP)
     // The attributes: the schema's own properties (allOf's inline ones too), each with its description, cut short
     //
     CorNode* attrsP = corTreeObject(allocP, "attributes");
-    CorNode* parts[8];
-    int      nParts = 0;
     CorNode* allOfP = corTreeLookup(schemaP, "allOf");
-    CorNode* propsP = corTreeLookup(schemaP, "properties");
-    if (propsP != NULL) parts[nParts++] = propsP;
-    if ((allOfP != NULL) && (allOfP->type == CorArray))
-      for (CorNode* aP = allOfP->value.head; (aP != NULL) && (nParts < 8); aP = aP->next)
-        if ((propsP = corTreeLookup(aP, "properties")) != NULL) parts[nParts++] = propsP;
 
-    for (int px = 0; px < nParts; px++)
-    {
-      for (CorNode* pP = parts[px]->value.head; pP != NULL; pP = pP->next)
-      {
-        if ((pP->name == NULL) || (corTreeLookup(attrsP, pP->name) != NULL))
-          continue;
-        const char* d = str(pP, "description");
-        char        cut[300];
-        snprintf(cut, sizeof(cut), "%s", (d != NULL) ? d : "");
-        corTreeChildAdd(attrsP, corTreeString(allocP, pP->name, corAllocStrdup(allocP, cut)));
-      }
-    }
+    attributesAdd(allocP, attrsP, schemaP);
+    if ((allOfP != NULL) && (allOfP->type == CorArray))
+      for (CorNode* aP = allOfP->value.head; aP != NULL; aP = aP->next)
+        attributesAdd(allocP, attrsP, aP);
     corTreeChildAdd(outP, attrsP);
     CorNode* reqP = corTreeLookup(schemaP, "required");
     if (reqP != NULL)

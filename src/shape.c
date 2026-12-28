@@ -40,12 +40,15 @@ void shapeCut(CorAlloc* allocP, CorNode* nodeP)
 {
   if (nodeP->type == CorString)
   {
-    int len = strlen(nodeP->value.s);
-
-    if (len > SHAPE_STRING_MAX)
+    if (strlen(nodeP->value.s) > SHAPE_STRING_MAX)
     {
-      char* s = corAlloc(allocP, SHAPE_STRING_MAX + 64);
-      snprintf(s, SHAPE_STRING_MAX + 64, "%.*s…[+%d characters cut]", SHAPE_STRING_MAX, nodeP->value.s, len - SHAPE_STRING_MAX);
+      char* s    = corAlloc(allocP, SHAPE_STRING_MAX + 64);
+      int   kept = utf8Len(nodeP->value.s, SHAPE_STRING_MAX);
+      int   more = 0;
+
+      for (const char* p = &nodeP->value.s[kept]; *p != 0; p++)
+        more += ((*p & 0xC0) != 0x80);           // a character's first byte
+      snprintf(s, SHAPE_STRING_MAX + 64, "%.*s…[+%d characters cut]", kept, nodeP->value.s, more);
       nodeP->value.s = s;
     }
     return;
@@ -137,7 +140,8 @@ CorNode* shapeError(CorAlloc* allocP, const char* fmt, ...)
   va_list ap;
 
   va_start(ap, fmt);
-  vsnprintf(text, sizeof(text), fmt, ap);
+  if (vsnprintf(text, sizeof(text), fmt, ap) >= (int) sizeof(text))
+    text[utf8Len(text, sizeof(text) - 1)] = 0;
   va_end(ap);
 
   CorNode* errP = corTreeObject(allocP, NULL);

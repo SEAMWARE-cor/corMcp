@@ -61,6 +61,20 @@ static CorArg options[] =
 
 // -----------------------------------------------------------------------------
 //
+// slashesCut - the slashes at a URL's end: http://host:1026/ -> http://host:1026
+//
+static void slashesCut(char* url)
+{
+  int len = strlen(url);
+
+  while ((len > 0) && (url[len - 1] == '/'))
+    url[--len] = 0;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // main -
 //
 int main(int argC, char* argV[])
@@ -80,9 +94,9 @@ int main(int argC, char* argV[])
     return 1;
   }
 
-  int len = strlen(brokerArg);                   // http://host:1026/ -> http://host:1026
-  while ((len > 0) && (brokerArg[len - 1] == '/'))
-    brokerArg[--len] = 0;
+  slashesCut(brokerArg);
+  if (cepArg != NULL)
+    slashesCut(cepArg);
 
   mcpSession.broker   = brokerArg;
   mcpSession.tenant   = ((tenantArg  != NULL) && (tenantArg[0]  != 0)) ? tenantArg  : NULL;

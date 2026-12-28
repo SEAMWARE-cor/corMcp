@@ -53,17 +53,19 @@ CorNode* listRules(CorAlloc* allocP, CorNode* argsP)
 
   if (resp.status == 0)
     return shapeBrokerError(allocP, &resp);
-  if ((resp.status == 404) || ((resp.status >= 200) && (resp.status <= 299) && ((resp.body == NULL) || (resp.body->type != CorArray) || (resp.body->value.head == NULL))))
+  if ((resp.status != 404) && ((resp.status < 200) || (resp.status > 299)))
+    return shapeBrokerError(allocP, &resp);
+  if ((resp.status != 404) && ((resp.body == NULL) || (resp.body->type != CorArray)))
+    return shapeError(allocP, "the broker's answer is not a JSON array");
+  if ((resp.status == 404) || (resp.body->value.head == NULL))
   {
-    char b[256];
-    snprintf(b, sizeof(b), "no Rule entity in the tenant '%s' - no corCep rules here, or corCep runs with another --rules-tenant (corMcp --rules-tenant)", mcpSession.rulesTenant);
+    char b[512];
+    utf8Printf(b, "no Rule entity in the tenant '%s' - no corCep rules here, or corCep runs with another --rules-tenant (corMcp --rules-tenant)", mcpSession.rulesTenant);
     CorNode* outP = corTreeObject(allocP, NULL);
     corTreeChildAdd(outP, corTreeInteger(allocP, "rules", 0));
     corTreeChildAdd(outP, corTreeString(allocP, "note", corAllocStrdup(allocP, b)));
     return shapeResult(allocP, outP, false);
   }
-  if ((resp.status < 200) || (resp.status > 299))
-    return shapeBrokerError(allocP, &resp);
 
   CorNode* outP  = corTreeObject(allocP, NULL);
   CorNode* listP = corTreeArray(allocP, "list");
@@ -159,7 +161,7 @@ CorNode* dryRunRule(CorAlloc* allocP, CorNode* argsP)
     return shapeError(allocP, "corCep did not take the user's token for its dry run (401: none, expired, or not signed by its --jwks keys)");
   if (status == 403)
     return shapeError(allocP, "the user's token lacks corCep's editor role (--editor-role, default ngsild-write) - 403");
-  if ((status < 200) || (status > 299) || (outP == NULL))
+  if ((status < 200) || (status > 299) || (outP == NULL) || (outP->type != CorObject))
     return shapeError(allocP, "corCep answered %d: %s", status, (text != NULL) ? text : "");
 
   corTreeChildAdd(outP, corTreeString(allocP, "note", "nothing was written. fires: each time a rule was done - fired true with its actions, or false with why (the if that did not hold); leftOut: rules that do not parse, and why. Actions are not applied: one rule does not see another's"));
