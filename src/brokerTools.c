@@ -47,7 +47,8 @@ static const char* adminWhy(McpResponse* respP)
   if (respP->status == 401) return "401 - the user's token is not accepted for the admin API";
   if (respP->status == 403) return "403 - the user's access does not include the admin API";
   if (respP->status == 404) return "404 - no such admin resource (not a coraine broker, or a plugin not loaded)";
-  return "an error from the broker";
+  if (respP->status > 299)  return "an error from the broker";
+  return ((respP->text == NULL) || (respP->text[0] == 0)) ? "the broker's answer is empty" : (respP->body == NULL) ? "the broker's answer is not JSON" : "the broker's answer is not a JSON object";
 }
 
 
@@ -121,17 +122,25 @@ static void metricsParse(const char* text, Metrics* mP)
     name[len] = 0;
 
     const char* v = line + len;
+    v += strcspn(v, " {\n");                     // the rest of a name longer than the table keeps
     if (*v == '{')
     {
-      v = strchr(v, '}');
-      if (v == NULL)
-        break;
+      bool quoted = false;                       // a label's value may have a brace in it, and a \"
+      for (++v; (*v != 0) && (*v != '\n') && ((quoted == true) || (*v != '}')); v++)
+      {
+        if ((*v == '\\') && (v[1] != 0))
+          ++v;
+        else if (*v == '"')
+          quoted = !quoted;
+      }
+      if (*v != '}')
+        continue;
       ++v;
     }
     while (*v == ' ')
       ++v;
 
-    double value = strtod(v, NULL);
+    double value = (*v == '\n') ? 0 : strtod(v, NULL);
     int    ix;
     for (ix = 0; ix < mP->n; ix++)
     {
@@ -158,6 +167,17 @@ static double metric(Metrics* mP, const char* name)
       return mP->m[ix].value;
   }
   return -1;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// whole - a counter as an integer: what an integer cannot hold (+Inf) is the largest there is, NaN is 0
+//
+static long long whole(double d)
+{
+  return (d != d) ? 0 : (d >= 9.2e18) ? 9223372036854775807LL : (d <= -9.2e18) ? -9223372036854775807LL : (long long) d;
 }
 
 
@@ -200,7 +220,7 @@ CorNode* brokerStatus(CorAlloc* allocP, CorNode* argsP)
     return shapeError(allocP, "the broker at %s did not answer: %s", mcpSession.broker, resp.error);
   else
   {
-    snprintf(text, sizeof(text), "the admin API is not available: %s - only the NGSI-LD API can be read", adminWhy(&resp));
+    utf8Printf(text, "the admin API is not available: %s - only the NGSI-LD API can be read", adminWhy(&resp));
     finding(allocP, problemsP, "warning", text);
     corTreeChildAdd(outP, problemsP);
     return shapeResult(allocP, outP, false);
@@ -212,7 +232,7 @@ CorNode* brokerStatus(CorAlloc* allocP, CorNode* argsP)
     corTreeChildAdd(outP, corTreeString(allocP, "health", (h != NULL) ? h : "unknown"));
     if ((h != NULL) && (strcmp(h, "ok") != 0))
     {
-      snprintf(text, sizeof(text), "health is '%s', not ok", h);
+      utf8Printf(text, "health is '%s', not ok", h);
       finding(allocP, problemsP, "problem", text);
     }
   }
@@ -242,16 +262,16 @@ CorNode* brokerStatus(CorAlloc* allocP, CorNode* argsP)
     double   budget  = metric(&m, "ngsild_memory_budget_bytes");
     double   res     = metric(&m, "ngsild_memory_resident_bytes");
 
-    if (used >= 0)   corTreeChildAdd(memP, corTreeInteger(allocP, "usedBytes", (long long) used));
-    if (budget > 0)  corTreeChildAdd(memP, corTreeInteger(allocP, "budgetBytes", (long long) budget));
-    if (res >= 0)    corTreeChildAdd(memP, corTreeInteger(allocP, "residentBytes", (long long) res));
+    if (used >= 0)   corTreeChildAdd(memP, corTreeInteger(allocP, "usedBytes", whole(used)));
+    if (budget > 0)  corTreeChildAdd(memP, corTreeInteger(allocP, "budgetBytes", whole(budget)));
+    if (res >= 0)    corTreeChildAdd(memP, corTreeInteger(allocP, "residentBytes", whole(res)));
     if ((used >= 0) && (budget > 0))
     {
-      int pct = (int) (100 * used / budget + 0.5);
+      long long pct = whole(100 * used / budget + 0.5);
       corTreeChildAdd(memP, corTreeInteger(allocP, "usedPercent", pct));
       if (pct >= 85)
       {
-        snprintf(text, sizeof(text), "memory is at %d %% of its budget - requests are refused when it is full", pct);
+        utf8Printf(text, "memory is at %lld %% of its budget - requests are refused when it is full", pct);
         finding(allocP, problemsP, (pct >= 95) ? "problem" : "warning", text);
       }
     }
@@ -267,22 +287,22 @@ CorNode* brokerStatus(CorAlloc* allocP, CorNode* argsP)
     double   latSum   = metric(&m, "ngsild_request_latency_seconds_sum");
     double   latCount = metric(&m, "ngsild_request_latency_seconds_count");
 
-    corTreeChildAdd(reqP, corTreeInteger(allocP, "total", (long long) ((worker > 0 ? worker : 0) + (inl > 0 ? inl : 0))));
-    if (e4 >= 0)        corTreeChildAdd(reqP, corTreeInteger(allocP, "errors4xx", (long long) e4));
-    if (e5 >= 0)        corTreeChildAdd(reqP, corTreeInteger(allocP, "errors5xx", (long long) e5));
-    if (refMem >= 0)    corTreeChildAdd(reqP, corTreeInteger(allocP, "refusedMemory", (long long) refMem));
-    if (refPause >= 0)  corTreeChildAdd(reqP, corTreeInteger(allocP, "refusedStorePaused", (long long) refPause));
-    if (latCount > 0)   corTreeChildAdd(reqP, corTreeFloat(allocP, "latencyAvgMs", 1000 * latSum / latCount));
+    corTreeChildAdd(reqP, corTreeInteger(allocP, "total", whole((worker > 0 ? worker : 0) + (inl > 0 ? inl : 0))));
+    if (e4 >= 0)        corTreeChildAdd(reqP, corTreeInteger(allocP, "errors4xx", whole(e4)));
+    if (e5 >= 0)        corTreeChildAdd(reqP, corTreeInteger(allocP, "errors5xx", whole(e5)));
+    if (refMem >= 0)    corTreeChildAdd(reqP, corTreeInteger(allocP, "refusedMemory", whole(refMem)));
+    if (refPause >= 0)  corTreeChildAdd(reqP, corTreeInteger(allocP, "refusedStorePaused", whole(refPause)));
+    if ((latCount > 0) && (latSum >= 0))   corTreeChildAdd(reqP, corTreeFloat(allocP, "latencyAvgMs", 1000 * latSum / latCount));
     corTreeChildAdd(outP, reqP);
 
     if (e5 > 0)
     {
-      snprintf(text, sizeof(text), "%.0f requests failed with a 5xx (a broker-side error) since it started", e5);
+      utf8Printf(text, "%.0f requests failed with a 5xx (a broker-side error) since it started", e5);
       finding(allocP, problemsP, "problem", text);
     }
     if (refMem > 0)
     {
-      snprintf(text, sizeof(text), "%.0f requests were refused for lack of memory", refMem);
+      utf8Printf(text, "%.0f requests were refused for lack of memory", refMem);
       finding(allocP, problemsP, "problem", text);
     }
     if (metric(&m, "ngsild_store_paused") > 0)
@@ -291,12 +311,12 @@ CorNode* brokerStatus(CorAlloc* allocP, CorNode* argsP)
     CorNode* notP   = corTreeObject(allocP, "notifications");
     double   sent   = metric(&m, "ngsild_notifications_sent_total");
     double   failed = metric(&m, "ngsild_notifications_failed_total");
-    if (sent >= 0)    corTreeChildAdd(notP, corTreeInteger(allocP, "sent", (long long) sent));
-    if (failed >= 0)  corTreeChildAdd(notP, corTreeInteger(allocP, "failed", (long long) failed));
+    if (sent >= 0)    corTreeChildAdd(notP, corTreeInteger(allocP, "sent", whole(sent)));
+    if (failed >= 0)  corTreeChildAdd(notP, corTreeInteger(allocP, "failed", whole(failed)));
     corTreeChildAdd(outP, notP);
     if (failed > 0)
     {
-      snprintf(text, sizeof(text), "%.0f of %.0f notifications failed - diagnose_subscription says which subscription", failed, sent + failed);
+      utf8Printf(text, "%.0f of %.0f notifications failed - diagnose_subscription says which subscription", failed, sent + failed);
       finding(allocP, problemsP, "warning", text);
     }
 
@@ -305,25 +325,25 @@ CorNode* brokerStatus(CorAlloc* allocP, CorNode* argsP)
     if (fwd > 0 || fwdBad > 0)
     {
       CorNode* fP = corTreeObject(allocP, "forwarding");
-      corTreeChildAdd(fP, corTreeInteger(allocP, "forwarded", (long long) fwd));
-      corTreeChildAdd(fP, corTreeInteger(allocP, "failed", (long long) fwdBad));
+      corTreeChildAdd(fP, corTreeInteger(allocP, "forwarded", whole(fwd)));
+      corTreeChildAdd(fP, corTreeInteger(allocP, "failed", whole(fwdBad)));
       corTreeChildAdd(outP, fP);
       if (fwdBad > 0)
       {
-        snprintf(text, sizeof(text), "%.0f forwards to context sources (registrations) failed", fwdBad);
+        utf8Printf(text, "%.0f forwards to context sources (registrations) failed", fwdBad);
         finding(allocP, problemsP, "warning", text);
       }
     }
 
     double sse = metric(&m, "ngsild_sse_streams");
     if (sse >= 0)
-      corTreeChildAdd(outP, corTreeInteger(allocP, "sseStreams", (long long) sse));
+      corTreeChildAdd(outP, corTreeInteger(allocP, "sseStreams", whole(sse)));
 
     corTreeChildAdd(outP, corTreeString(allocP, "countersSince", "the broker's start"));
   }
   else
   {
-    snprintf(text, sizeof(text), "the metrics are not available: %s", adminWhy(&resp));
+    utf8Printf(text, "the metrics are not available: %s", adminWhy(&resp));
     finding(allocP, problemsP, "info", text);
   }
 
@@ -343,7 +363,7 @@ CorNode* brokerStatus(CorAlloc* allocP, CorNode* argsP)
 static bool secret(const char* name)
 {
   return (strcasestr(name, "password") != NULL) || (strcasestr(name, "secret") != NULL) || (strcasestr(name, "token") != NULL) ||
-         (strcasestr(name, "apikey") != NULL) || (strcasestr(name, "credential") != NULL) || (strcasestr(name, "privatekey") != NULL);
+         (strcasestr(name, "pwd") != NULL) || (strcasestr(name, "uri") != NULL) || (strcasestr(name, "apikey") != NULL) || (strcasestr(name, "credential") != NULL) || (strcasestr(name, "privatekey") != NULL);
 }
 
 
@@ -369,7 +389,6 @@ CorNode* brokerConfig(CorAlloc* allocP, CorNode* argsP)
   CorNode* outP   = corTreeObject(allocP, NULL);
   CorNode* listP  = corTreeArray(allocP, "options");
   int      total  = 0;
-  int      shown  = 0;
 
   CorNode* next;
   for (CorNode* oP = optionsP->value.head; oP != NULL; oP = next)
@@ -392,13 +411,13 @@ CorNode* brokerConfig(CorAlloc* allocP, CorNode* argsP)
       continue;
 
     CorNode* vP = corTreeLookup(oP, "value");
-    if ((vP != NULL) && secret(oName) && (vP->type != CorNull) && (vP->type != CorBoolean))
+    CorNode* sP = corTreeLookup(oP, "secret");
+    if ((vP != NULL) && (secret(oName) || ((sP != NULL) && (sP->type == CorBoolean) && sP->value.b)) && (vP->type != CorNull) && (vP->type != CorBoolean))
     {
       corTreeChildRemove(oP, vP);
       corTreeChildAdd(oP, corTreeString(allocP, "value", "(set - not shown)"));
     }
     corTreeChildAdd(listP, oP);
-    ++shown;
   }
 
   corTreeChildAdd(outP, corTreeInteger(allocP, "options", total));
@@ -406,7 +425,6 @@ CorNode* brokerConfig(CorAlloc* allocP, CorNode* argsP)
                                                          all ? "all" : "the ones not at their default (from: command line, environment, file) - all: true for every option"));
   listP->name = (char*) "list";
   corTreeChildAdd(outP, listP);
-  (void) shown;
 
   return shapeResult(allocP, outP, false);
 }
@@ -507,7 +525,13 @@ CorNode* bridgeInventory(CorAlloc* allocP, CorNode* argsP)
     return (resp.status == 404) ? shapeError(allocP, "no bridge '%s' in this broker - broker_status lists the plugins loaded", bridge) : shapeBrokerError(allocP, &resp);
 
   shapeCut(allocP, resp.body);
-  return shapeResult(allocP, resp.body, false);
+  if (resp.body->type == CorObject)
+    return shapeResult(allocP, resp.body, false);
+
+  CorNode* outP = corTreeObject(allocP, NULL);
+  resp.body->name = (char*) "inventory";
+  corTreeChildAdd(outP, resp.body);
+  return shapeResult(allocP, outP, false);
 }
 
 
@@ -524,7 +548,8 @@ static void check(CorAlloc* allocP, CorNode* listP, const char* what, int ok, co
   va_list ap;
 
   va_start(ap, fmt);
-  vsnprintf(text, sizeof(text), fmt, ap);
+  if (vsnprintf(text, sizeof(text), fmt, ap) >= (int) sizeof(text))
+    text[utf8Len(text, sizeof(text) - 1)] = 0;
   va_end(ap);
 
   CorNode* cP = corTreeObject(allocP, NULL);
@@ -541,7 +566,7 @@ static void check(CorAlloc* allocP, CorNode* listP, const char* what, int ok, co
 
 // -----------------------------------------------------------------------------
 //
-// countOf - how many entities match a query (-1: the broker said no)
+// countOf - how many entities match a query (-1: the broker did not say); 'id' may be a list, with commas
 //
 static long long countOf(CorAlloc* allocP, const char* type, const char* id, const char* idPattern, const char* q, const char* scopeQ, CorNode* geoQP)
 {
@@ -551,7 +576,7 @@ static long long countOf(CorAlloc* allocP, const char* type, const char* id, con
   strInit(&query, allocP, 256);
   strAdd(&query, "count=true&limit=0");
   if (type != NULL)       { strAdd(&query, "&type=");      strAddUrlEncoded(&query, type, ",;|()"); }
-  if (id != NULL)         { strAdd(&query, "&id=");        strAddUrlEncoded(&query, id, ":"); }
+  if (id != NULL)         { strAdd(&query, "&id=");        strAddUrlEncoded(&query, id, ":,"); }
   if (idPattern != NULL)  { strAdd(&query, "&idPattern="); strAddUrlEncoded(&query, idPattern, NULL); }
   if (q != NULL)          { strAdd(&query, "&q=");         strAddUrlEncoded(&query, q, NULL); }
   if (scopeQ != NULL)     { strAdd(&query, "&scopeQ=");    strAddUrlEncoded(&query, scopeQ, NULL); }
@@ -594,6 +619,32 @@ static void isoNow(char* buf, int size)
 
 // -----------------------------------------------------------------------------
 //
+// listOf - a member that is a string, or an array of strings: one string, the array's with 'separator' between; NULL: neither
+//
+static const char* listOf(CorAlloc* allocP, CorNode* objectP, const char* name, const char* separator)
+{
+  CorNode* nP = corTreeLookup(objectP, name);
+
+  if ((nP == NULL) || (nP->type != CorArray))
+    return str(objectP, name);
+
+  McpStr list;
+  strInit(&list, allocP, 128);
+  for (CorNode* iP = nP->value.head; iP != NULL; iP = iP->next)
+  {
+    if (iP->type != CorString)
+      continue;
+    if (list.len > 0)
+      strAdd(&list, separator);
+    strAdd(&list, iP->value.s);
+  }
+  return list.buf;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // arrayHas - a string array has 's'
 //
 static bool arrayHas(CorNode* arrayP, const char* s)
@@ -604,6 +655,72 @@ static bool arrayHas(CorNode* arrayP, const char* s)
       return true;
   }
   return false;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// has - a member is the string 's', or an array of strings with it
+//
+static bool has(CorNode* objectP, const char* name, const char* s)
+{
+  const char* value = str(objectP, name);
+  return (value != NULL) ? (strcmp(value, s) == 0) : arrayHas(corTreeLookup(objectP, name), s);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// selects - an EntitySelector of a subscription selects the entity: by its id (stronger than the idPattern) or
+// idPattern, and by its type - a name is compared here, a type selection (A|B, (A;B)) is asked of the broker
+//
+static bool selects(CorAlloc* allocP, CorNode* selectorP, CorNode* entityP, const char* entityId)
+{
+  const char* type      = str(selectorP, "type");
+  const char* idPattern = str(selectorP, "idPattern");
+
+  if (corTreeLookup(selectorP, "id") != NULL)
+  {
+    if (has(selectorP, "id", entityId) == false)
+      return false;
+  }
+  else if (idPattern != NULL)
+  {
+    regex_t re;
+    if (regcomp(&re, idPattern, REG_EXTENDED | REG_NOSUB) != 0)
+      return false;
+    bool m = (regexec(&re, entityId, 0, NULL, 0) == 0);
+    regfree(&re);
+    if (m == false)
+      return false;
+  }
+
+  if ((type == NULL) || (strcmp(type, "*") == 0) || has(entityP, "type", type))
+    return true;
+  return (strpbrk(type, ",;|()") != NULL) && (countOf(allocP, type, entityId, NULL, NULL, NULL, NULL) > 0);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// modifiedAtOf - when an attribute last changed: of several instances (datasetId), the last; NULL: not said
+//
+static const char* modifiedAtOf(CorNode* attrP)
+{
+  if (attrP->type != CorArray)
+    return str(attrP, "modifiedAt");
+
+  const char* last = NULL;
+  for (CorNode* iP = attrP->value.head; iP != NULL; iP = iP->next)
+  {
+    const char* modified = str(iP, "modifiedAt");
+    if ((modified != NULL) && ((last == NULL) || (strcmp(modified, last) > 0)))
+      last = modified;
+  }
+  return last;
 }
 
 
@@ -648,8 +765,7 @@ CorNode* diagnoseSubscription(CorAlloc* allocP, CorNode* argsP)
   CorNode*    activeP  = corTreeLookup(subP, "isActive");
 
   corTreeChildAdd(outP, corTreeString(allocP, "subscription", id));
-  shapeCut(allocP, subP);
-  subP->name = (char*) "definition";
+  subP->name = (char*) "definition";             // cut short below, when all of it has been checked
   corTreeChildAdd(outP, subP);
 
   //
@@ -668,7 +784,7 @@ CorNode* diagnoseSubscription(CorAlloc* allocP, CorNode* argsP)
   //
   // 2. Where it notifies, and how delivery went
   //
-  CorNode*    endpointP = corTreeLookup(notifP, "endpoint");
+  CorNode*    endpointP = (notifP != NULL) ? corTreeLookup(notifP, "endpoint") : NULL;
   const char* uri       = str(endpointP, "uri");
   if (uri == NULL)
     check(allocP, checksP, "endpoint", 0, "no notification.endpoint.uri");
@@ -708,8 +824,8 @@ CorNode* diagnoseSubscription(CorAlloc* allocP, CorNode* argsP)
   for (CorNode* eP = ((entitiesP != NULL) && (entitiesP->type == CorArray)) ? entitiesP->value.head : NULL; eP != NULL; eP = eP->next)
   {
     const char* type      = str(eP, "type");
-    const char* eid       = str(eP, "id");
-    const char* idPattern = str(eP, "idPattern");
+    const char* eid       = listOf(allocP, eP, "id", ",");
+    const char* idPattern = (eid == NULL) ? str(eP, "idPattern") : NULL;
     long long   n         = countOf(allocP, type, eid, idPattern, NULL, NULL, NULL);
 
     if (type != NULL)
@@ -719,16 +835,26 @@ CorNode* diagnoseSubscription(CorAlloc* allocP, CorNode* argsP)
       strAdd(&types, type);
     }
 
+    if (n < 0)
+    {
+      check(allocP, checksP, "entities", -1, "type %s%s%s%s%s: the broker did not count them", type ? type : "(any)",
+            eid ? ", id " : "", eid ? eid : "", idPattern ? ", idPattern " : "", idPattern ? idPattern : "");
+      continue;
+    }
     check(allocP, checksP, "entities", (n > 0), "type %s%s%s%s%s: %lld entit%s now%s", type ? type : "(any)",
           eid ? ", id " : "", eid ? eid : "", idPattern ? ", idPattern " : "", idPattern ? idPattern : "",
-          (n < 0) ? 0 : n, (n == 1) ? "y" : "ies", (n == 0) ? " - nothing of that kind exists: check the type name (and the @context it was created with)" : "");
+          n, (n == 1) ? "y" : "ies", (n == 0) ? " - nothing of that kind exists: check the type name (and the @context it was created with)" : "");
   }
 
   if ((q != NULL) || (scopeQ != NULL) || (geoQP != NULL))
   {
     long long n = countOf(allocP, (types.len > 0) ? types.buf : NULL, NULL, NULL, q, scopeQ, geoQP);
-    check(allocP, checksP, "filters", (n > 0) ? 1 : -1, "%s%s%s%s%s: %lld entit%s match now%s", q ? "q " : "", q ? q : "", scopeQ ? " scopeQ " : "", scopeQ ? scopeQ : "",
-          geoQP ? " geoQ" : "", (n < 0) ? 0 : n, (n == 1) ? "y" : "ies",
+    if (n < 0)
+      check(allocP, checksP, "filters", -1, "%s%s%s%s%s: the broker did not count the entities that match", q ? "q " : "", q ? q : "", scopeQ ? " scopeQ " : "",
+            scopeQ ? scopeQ : "", geoQP ? " geoQ" : "");
+    else
+      check(allocP, checksP, "filters", (n > 0) ? 1 : -1, "%s%s%s%s%s: %lld entit%s match now%s", q ? "q " : "", q ? q : "", scopeQ ? " scopeQ " : "", scopeQ ? scopeQ : "",
+          geoQP ? " geoQ" : "", n, (n == 1) ? "y" : "ies",
           (n == 0) ? " - none: a notification comes only once an entity changes so that it matches" : " - a notification comes when one of them changes (per its triggers)");
   }
 
@@ -739,7 +865,10 @@ CorNode* diagnoseSubscription(CorAlloc* allocP, CorNode* argsP)
       if (aP->type != CorString)
         continue;
       long long n = countOf(allocP, types.buf, NULL, NULL, aP->value.s, NULL, NULL);    // q 'attr': the ones that have it
-      check(allocP, checksP, "watchedAttribute", (n > 0), "%s: %lld entit%s of the types have it%s", aP->value.s, (n < 0) ? 0 : n, (n == 1) ? "y" : "ies",
+      if (n < 0)
+        check(allocP, checksP, "watchedAttribute", -1, "%s: the broker did not count the entities that have it", aP->value.s);
+      else
+        check(allocP, checksP, "watchedAttribute", (n > 0), "%s: %lld entit%s of the types have it%s", aP->value.s, n, (n == 1) ? "y" : "ies",
             (n == 0) ? " - none has it: the name may be wrong, or expanded with another @context than the data's" : "");
     }
   }
@@ -757,17 +886,12 @@ CorNode* diagnoseSubscription(CorAlloc* allocP, CorNode* argsP)
           creates ? "" : " - not on creation: a new entity does not notify until it is updated");
   }
 
-  const char* interval = NULL;
   double      ti       = num(subP, "timeInterval", -1);
   double      thr      = num(subP, "throttling", -1);
   if (ti > 0)
-  {
-    interval = "periodic";
     check(allocP, checksP, "timeInterval", -1, "every %.0f s - periodic: it notifies on time, not on change", ti);
-  }
   if (thr > 0)
     check(allocP, checksP, "throttling", -1, "at most one notification every %.0f s - changes in between are not notified on their own", thr);
-  (void) interval;
 
   const char* subContext = str(subP, "jsonldContext");
   if ((subContext != NULL) && (mcpSession.context != NULL) && (strcmp(subContext, mcpSession.context) != 0))
@@ -784,38 +908,20 @@ CorNode* diagnoseSubscription(CorAlloc* allocP, CorNode* argsP)
       check(allocP, checksP, "entity", 0, "%s: %s", entityId, (er.status == 404) ? "not in this tenant" : "not readable");
     else
     {
-      const char* etype   = str(er.body, "type");
+      const char* etype   = listOf(allocP, er.body, "type", ", ");
       bool        matched = false;
 
       for (CorNode* eP = ((entitiesP != NULL) && (entitiesP->type == CorArray)) ? entitiesP->value.head : NULL; eP != NULL; eP = eP->next)
       {
-        const char* type      = str(eP, "type");
-        const char* eid       = str(eP, "id");
-        const char* idPattern = str(eP, "idPattern");
-
-        if ((type != NULL) && ((etype == NULL) || (strcmp(type, etype) != 0)))
-          continue;
-        if ((eid != NULL) && (strcmp(eid, entityId) != 0))
-          continue;
-        if (idPattern != NULL)
-        {
-          regex_t re;
-          if (regcomp(&re, idPattern, REG_EXTENDED | REG_NOSUB) != 0)
-            continue;
-          bool m = (regexec(&re, entityId, 0, NULL, 0) == 0);
-          regfree(&re);
-          if (m == false)
-            continue;
-        }
-        matched = true;
+        matched = matched || selects(allocP, eP, er.body, entityId);
       }
       check(allocP, checksP, "entity.selected", matched, "%s (type %s)%s", entityId, etype ? etype : "?",
             matched ? " is one of the entities it watches" : " is not: its type or id is not in the subscription's 'entities'");
 
       if ((matched == true) && ((q != NULL) || (scopeQ != NULL) || (geoQP != NULL)))
       {
-        long long n = countOf(allocP, etype, entityId, NULL, q, scopeQ, geoQP);
-        check(allocP, checksP, "entity.filters", (n > 0), "%s", (n > 0) ? "it matches the subscription's q / scopeQ / geoQ now" :
+        long long n = countOf(allocP, str(er.body, "type"), entityId, NULL, q, scopeQ, geoQP);
+        check(allocP, checksP, "entity.filters", (n < 0) ? -1 : (n > 0), "%s", (n < 0) ? "the broker did not say whether it matches the subscription's q / scopeQ / geoQ" : (n > 0) ? "it matches the subscription's q / scopeQ / geoQ now" :
               "it does not match the subscription's q / scopeQ / geoQ now - no notification while it does not");
       }
 
@@ -832,7 +938,7 @@ CorNode* diagnoseSubscription(CorAlloc* allocP, CorNode* argsP)
           check(allocP, checksP, "entity.watchedAttribute", 0, "%s: the entity does not have it", aP->value.s);
           continue;
         }
-        const char* modified = str(attrP, "modifiedAt");
+        const char* modified = modifiedAtOf(attrP);
         if ((modified != NULL) && (created != NULL))
         {
           bool before = strcmp(modified, created) < 0;     // both the broker's own ISO 8601 UTC, same precision
@@ -845,7 +951,7 @@ CorNode* diagnoseSubscription(CorAlloc* allocP, CorNode* argsP)
     }
   }
 
-  checksP->name = (char*) "checks";
+  shapeCut(allocP, subP);
   corTreeChildAdd(outP, checksP);
 
   //
@@ -888,7 +994,7 @@ CorNode* readLog(CorAlloc* allocP, CorNode* argsP)
   if ((match != NULL) && (match[0] != 0)) { strAdd(&q, "&match="); strAddUrlEncoded(&q, match, ""); }
   if ((since != NULL) && (since[0] != 0)) { strAdd(&q, "&since="); strAddUrlEncoded(&q, since, ":"); }
 
-  if (!get(allocP, "/admin/log/lines", q.buf, &resp) || (resp.body == NULL))
+  if (!get(allocP, "/admin/log/lines", q.buf, &resp) || (resp.body == NULL) || (resp.body->type != CorObject))
   {
     if (resp.status == 0)
       return shapeBrokerError(allocP, &resp);
@@ -1012,14 +1118,14 @@ CorNode* securityReview(CorAlloc* allocP, CorNode* argsP)
   //
   if (noAuth)
   {
-    snprintf(b, sizeof(b), "No auth plugin (--auth): whoever reaches port %s can read, create, change and delete every entity, subscription and registration, in every tenant%s. The broker listens on every address of the machine. Fix: --auth oidc (an OpenID provider's tokens and roles) or --auth fdsc (a Data Space Connector's), or a gateway in front that checks tokens and a firewall that lets only it reach the port (authorization.md)",
+    utf8Printf(b, "No auth plugin (--auth): whoever reaches port %s can read, create, change and delete every entity, subscription and registration, in every tenant%s. The broker listens on every address of the machine. Fix: --auth oidc (an OpenID provider's tokens and roles) or --auth fdsc (a Data Space Connector's), or a gateway in front that checks tokens and a firewall that lets only it reach the port (authorization.md)",
              set(&port) ? port.value : "1026", admin ? " - and use the admin API: change log levels, declare and drop indexes, read the configuration and the log" : "");
     finding(allocP, listP, "high", b);
     ++high;
   }
   else
   {
-    snprintf(b, sizeof(b), "Auth plugin %s: every request is asked (HTTP, cor://, each WebSocket message) - authenticated, authorized, and entity by entity; a notification is sent only with what its subscription's owner may read (authorization.md § 2.1)", auth.value);
+    utf8Printf(b, "Auth plugin %s: every request is asked (HTTP, cor://, each WebSocket message) - authenticated, authorized, and entity by entity; a notification is sent only with what its subscription's owner may read (authorization.md § 2.1)", auth.value);
     finding(allocP, listP, "ok", b);
   }
 
@@ -1048,24 +1154,24 @@ CorNode* securityReview(CorAlloc* allocP, CorNode* argsP)
   if (set(&papPort))
   {
     bool local = (strcmp(papHost.value, "127.0.0.1") == 0) || (strcmp(papHost.value, "::1") == 0) || (strcmp(papHost.value, "localhost") == 0);
-    snprintf(b, sizeof(b), "The policy API (the ODRL policies fdsc.so decides with) on port %s, listening on %s%s", papPort.value, set(&papHost) ? papHost.value : "127.0.0.1",
+    utf8Printf(b, "The policy API (the ODRL policies fdsc.so decides with) on port %s, listening on %s%s", papPort.value, set(&papHost) ? papHost.value : "127.0.0.1",
              local ? " - this machine only" : ": whoever reaches it can change the policies, so who may do what. Fix: --policyApiHost 127.0.0.1, or a firewall");
     finding(allocP, listP, local ? "ok" : "high", b);
     high += local ? 0 : 1;
   }
   if (set(&corPort))
   {
-    snprintf(b, sizeof(b), "cor:// on port %s, every address (IPv4 and IPv6) - the same API as HTTP, %s", corPort.value, noAuth ? "with no auth either" : "asked of the auth plugin as HTTP is");
+    utf8Printf(b, "cor:// on port %s, every address (IPv4 and IPv6) - the same API as HTTP, %s", corPort.value, noAuth ? "with no auth either" : "asked of the auth plugin as HTTP is");
     finding(allocP, listP, noAuth ? "high" : "info", b);
   }
   if (set(&healthPort))
   {
-    snprintf(b, sizeof(b), "The health port %s is outside the auth plugin: /live, /ready and a report (no data) - keep it to the orchestrator's network", healthPort.value);
+    utf8Printf(b, "The health port %s is outside the auth plugin: /live, /ready and a report (no data) - keep it to the orchestrator's network", healthPort.value);
     finding(allocP, listP, "info", b);
   }
   if (set(&transports))
   {
-    snprintf(b, sizeof(b), "Transports %s: the API over WebSocket - each message carries its own Authorization%s", transports.value, noAuth ? "; with no auth, none is checked" : ", checked as a request");
+    utf8Printf(b, "Transports %s: the API over WebSocket - each message carries its own Authorization%s", transports.value, noAuth ? "; with no auth, none is checked" : ", checked as a request");
     finding(allocP, listP, noAuth ? "medium" : "info", b);
   }
 
@@ -1075,14 +1181,14 @@ CorNode* securityReview(CorAlloc* allocP, CorNode* argsP)
   if (dbHost.found && !set(&dbURI) && !set(&dbUser))
   {
     bool local = !set(&dbHost) || (strcmp(dbHost.value, "localhost") == 0) || (strcmp(dbHost.value, "127.0.0.1") == 0);
-    snprintf(b, sizeof(b), "MongoDB at %s without credentials (--dbUser, --dbURI): whoever reaches it reads and writes the data directly, around the broker and its auth%s",
+    utf8Printf(b, "MongoDB at %s without credentials (--dbUser, --dbURI): whoever reaches it reads and writes the data directly, around the broker and its auth%s",
              set(&dbHost) ? dbHost.value : "localhost", local ? " - on this machine; keep MongoDB bound to localhost" : ". Fix: a MongoDB user for the broker (--dbUser, --dbPwd) and MongoDB's own auth on");
     finding(allocP, listP, local ? "medium" : "high", b);
     high += local ? 0 : 1;
   }
   if ((strcmp(troe.value, "timescale") == 0) && !set(&troeUser))
   {
-    snprintf(b, sizeof(b), "TimescaleDB at %s with no --troeUser: the history is reached with the default user", set(&troeHost) ? troeHost.value : "localhost");
+    utf8Printf(b, "TimescaleDB at %s with no --troeUser: the history is reached with the default user", set(&troeHost) ? troeHost.value : "localhost");
     finding(allocP, listP, "medium", b);
   }
   if ((set(&dbPwd) && onCommandLine(&dbPwd)) || (set(&troePwd) && onCommandLine(&troePwd)) || (set(&dbURI) && onCommandLine(&dbURI)))
@@ -1137,7 +1243,7 @@ CorNode* diagnoseDevice(CorAlloc* allocP, CorNode* argsP)
     ++nBridges;
     if ((status != NULL) && (strcmp(status, "available") != 0))
     {
-      snprintf(b, sizeof(b), "%s is %s - its plugin is not on --bridges, or it could not start; none of its Channels carries anything", bId ? bId : "a bridge", status);
+      utf8Printf(b, "%s is %s - its plugin is not on --bridges, or it could not start; none of its Channels carries anything", bId ? bId : "a bridge", status);
       check(allocP, checksP, "bridge", 0, "%s", b);
     }
   }
@@ -1183,10 +1289,10 @@ CorNode* diagnoseDevice(CorAlloc* allocP, CorNode* argsP)
       corTreeChildAdd(sumP, corTreeString(allocP, "direction", dir ? dir : "both"));
       corTreeChildAdd(sumP, corTreeString(allocP, "status", status ? status : ""));
       if (why != NULL) corTreeChildAdd(sumP, corTreeString(allocP, "statusReason", why));
-      if (in >= 0)     corTreeChildAdd(sumP, corTreeInteger(allocP, "samplesIn", (long long) in));
+      if (in >= 0)     corTreeChildAdd(sumP, corTreeInteger(allocP, "samplesIn", whole(in)));
       corTreeChildAdd(chP, sumP);
 
-      snprintf(b, sizeof(b), "%s (%s <- %s): %s%s%s", cId ? cId : "", a ? a : "", target ? target : "", status ? status : "?", why ? " - " : "", why ? why : "");
+      utf8Printf(b, "%s (%s <- %s): %s%s%s", cId ? cId : "", a ? a : "", target ? target : "", status ? status : "?", why ? " - " : "", why ? why : "");
       check(allocP, checksP, "channel.status", (status != NULL) && (strcmp(status, "available") == 0), "%s", b);
       if ((dir != NULL) && (strcmp(dir, "out") == 0))
         check(allocP, checksP, "channel.direction", 0, "%s carries the attribute OUT to the device only - nothing comes in on it", cId ? cId : "");
@@ -1237,13 +1343,13 @@ CorNode* diagnoseDevice(CorAlloc* allocP, CorNode* argsP)
   strAdd(&q, "options=sysAttrs");
   if ((attr != NULL) && (attr[0] != 0)) { strAdd(&q, "&attrs="); strAddUrlEncoded(&q, attr, ""); }
 
-  if (!get(allocP, path, q.buf, &resp) || (resp.body == NULL))
+  if (!get(allocP, path, q.buf, &resp) || (resp.body == NULL) || (resp.body->type != CorObject))
     check(allocP, checksP, "entity", 0, "%s: %s", id, (resp.status == 404) ? "no such entity - a mapped attribute exists from the broker's start: the Channel names another id, or another tenant" : "could not be read");
   else
   {
     for (CorNode* aP = resp.body->value.head; aP != NULL; aP = aP->next)
     {
-      if ((aP->type != CorObject) || (aP->name == NULL))
+      if (aP->type != CorObject)
         continue;
       CorNode*    vP       = corTreeLookup(aP, "value");
       const char* modified = str(aP, "modifiedAt");

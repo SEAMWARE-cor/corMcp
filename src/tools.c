@@ -340,7 +340,7 @@ static bool limitAdd(Call* cP, int* limitP)
 {
   CorNode* limitNodeP  = corTreeLookup(cP->argsP, "limit");
   CorNode* offsetNodeP = corTreeLookup(cP->argsP, "offset");
-  int      limit       = 20;
+  int      limit       = (mcpSession.limitMax < 20) ? mcpSession.limitMax : 20;
   char     n[32];
 
   if ((limitNodeP != NULL) && (limitNodeP->type != CorNull))
@@ -413,7 +413,7 @@ static char* pathWith(Call* cP, const char* prefix, const char* segment)
 //
 // listResult - a list answer: { count, returned, more, <member>: [...] }
 //
-static CorNode* listResult(Call* cP, McpResponse* respP, const char* member, int limit, int offset)
+static CorNode* listResult(Call* cP, McpResponse* respP, const char* member, int limit, long long offset)
 {
   if ((respP->body == NULL) || (respP->body->type != CorArray))
     return shapeError(cP->allocP, "the broker's answer is not a JSON array");
@@ -428,7 +428,7 @@ static CorNode* listResult(Call* cP, McpResponse* respP, const char* member, int
   {
     corTreeChildAdd(outP, corTreeInteger(cP->allocP, "count", respP->count));
     corTreeChildAdd(outP, corTreeInteger(cP->allocP, "returned", returned));
-    corTreeChildAdd(outP, corTreeBoolean(cP->allocP, "more", offset + returned < respP->count));
+    corTreeChildAdd(outP, corTreeBoolean(cP->allocP, "more", offset < respP->count - returned));
   }
   else
   {
@@ -449,10 +449,10 @@ static CorNode* listResult(Call* cP, McpResponse* respP, const char* member, int
 //
 // offsetOf -
 //
-static int offsetOf(Call* cP)
+static long long offsetOf(Call* cP)
 {
   CorNode* offsetP = corTreeLookup(cP->argsP, "offset");
-  return ((offsetP != NULL) && (offsetP->type == CorInt)) ? (int) offsetP->value.i : 0;
+  return ((offsetP != NULL) && (offsetP->type == CorInt)) ? offsetP->value.i : 0;
 }
 
 
@@ -944,15 +944,14 @@ CorNode* toolsList(CorAlloc* allocP)
 
   for (int ix = 0; ix < TOOLS; ix++)
   {
+    if ((mcpSession.docs == NULL) && ((tools[ix].call == searchDocsT) || (tools[ix].call == readDocT)))
+      continue;                                  // no --docs: no documentation tools
+
     CorNode* toolP = corTreeObject(allocP, NULL);
     CorJson  json;
 
     corJsonCreate(&json, allocP);
     CorNode* schemaP = corJsonParse(&json, corAllocStrdup(allocP, tools[ix].inputSchema));
-    if (schemaP == NULL)                         // a broken schema is a build error - tests catch it
-      continue;
-    if ((mcpSession.docs == NULL) && ((tools[ix].call == searchDocsT) || (tools[ix].call == readDocT)))
-      continue;                                  // no --docs: no documentation tools
 
     schemaP->name = (char*) "inputSchema";
 

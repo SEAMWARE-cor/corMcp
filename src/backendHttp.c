@@ -40,7 +40,7 @@ static bool httpRequest(CorAlloc* allocP, CorRestVerb verb, const char* path, co
   CorRestKeyValue  headers[6];
   int              headerCount = 0;
   McpStr           url;
-  char             link[1024];
+  McpStr           link;
   char*            auth = NULL;
 
   respP->status   = 0;
@@ -80,9 +80,12 @@ static bool httpRequest(CorAlloc* allocP, CorRestVerb verb, const char* path, co
 
   if (mcpSession.context != NULL)
   {
-    snprintf(link, sizeof(link), "<%s>; rel=\"http://www.w3.org/ns/json-ld#context\"; type=\"application/ld+json\"", mcpSession.context);
+    strInit(&link, allocP, 512);
+    strAdd(&link, "<");
+    strAdd(&link, mcpSession.context);
+    strAdd(&link, ">; rel=\"http://www.w3.org/ns/json-ld#context\"; type=\"application/ld+json\"");
     headers[headerCount].key   = (char*) "Link";
-    headers[headerCount].value = link;
+    headers[headerCount].value = link.buf;
     ++headerCount;
   }
 

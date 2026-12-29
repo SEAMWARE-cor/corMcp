@@ -6,7 +6,7 @@
 //
 // A growing string, taken from an allocator - for URLs and query strings
 //
-#include <string.h>                              // strlen, memcpy, strchr
+#include <string.h>                              // strlen, strnlen, memcpy, strchr
 
 #include "corAlloc/corAlloc.h"                   // corAlloc
 
@@ -88,4 +88,30 @@ void strAddUrlEncoded(McpStr* sP, const char* s, const char* keep)
       strAddN(sP, pct, 3);
     }
   }
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// utf8Len - how many bytes of 's' to keep when there is room for 'max': as many as fit, no UTF-8 character cut in two
+//
+// The last character that starts in what fits is left out unless all of it is there.
+//
+int utf8Len(const char* s, int max)
+{
+  int len = strnlen(s, max);
+
+  for (int ix = len - 1; (ix >= 0) && (ix >= len - 4); ix--)
+  {
+    unsigned char c = (unsigned char) s[ix];
+
+    if ((c & 0xC0) == 0x80)                      // inside a character
+      continue;
+
+    int size = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+    return (ix + size > len) ? ix : len;
+  }
+
+  return len;                                    // no UTF-8: as it is
 }
