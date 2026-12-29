@@ -164,6 +164,8 @@ __attribute__((unused)) static void peerStart(bool closed)
     pthread_create(&tid, NULL, peerThread, NULL);
     pthread_detach(tid);
   }
+  else
+    close(peerFd);                       // bound and not listening, macOS answers nothing at all
 
   mcpSession.broker      = peerUrl;
   mcpSession.limitMax    = 100;
